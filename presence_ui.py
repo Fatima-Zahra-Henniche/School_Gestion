@@ -1,15 +1,16 @@
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QLabel, QComboBox, QListWidget, QListWidgetItem, QPushButton,
-    QTableWidget, QTableWidgetItem, QMessageBox, QHBoxLayout, QDateEdit, QGroupBox
+    QTableWidget, QTableWidgetItem, QMessageBox, QHBoxLayout, QDateEdit, QGroupBox, QTimeEdit
 )
 from PyQt5.QtCore import Qt, QDate
-from database import get_conn, debit_for_presence, get_balance
+from database import get_conn, debit_for_presence
+
 
 class PresencePage(QWidget):
-    def __init__(self, refresh_groups_cb=None, refresh_students_cb=None):
+    def __init__(self, refresh_students_cb=None, refresh_groups_cb=None):
         super().__init__()
-        self.refresh_groups_cb = refresh_groups_cb
         self.refresh_students_cb = refresh_students_cb
+        self.refresh_groups_cb = refresh_groups_cb
         self.init_ui()
 
     def init_ui(self):
@@ -19,49 +20,62 @@ class PresencePage(QWidget):
         title.setStyleSheet("font-weight:bold; font-size:16px;")
         layout.addWidget(title)
 
-        # تاريخ الحضور
-        date_group = QGroupBox("تاريخ الحضور")
+        # 🗓️ مجموعة التاريخ والوقت
+        date_group = QGroupBox("تاريخ ووقت الحضور")
         date_layout = QHBoxLayout(date_group)
+
         self.date_select = QDateEdit()
         self.date_select.setDate(QDate.currentDate())
         self.date_select.setCalendarPopup(True)
-        date_layout.addWidget(QLabel("تاريخ اليوم:"))
+
+        self.time_start = QTimeEdit()
+        self.time_start.setDisplayFormat("HH:mm")
+        self.time_start.setTimeRange(self.time_start.time().fromString("06:00", "HH:mm"),
+                                     self.time_start.time().fromString("22:00", "HH:mm"))
+        self.time_start.setTime(self.time_start.time().fromString("08:00", "HH:mm"))
+
+        self.time_end = QTimeEdit()
+        self.time_end.setDisplayFormat("HH:mm")
+        self.time_end.setTimeRange(self.time_end.time().fromString("06:00", "HH:mm"),
+                                   self.time_end.time().fromString("22:00", "HH:mm"))
+        self.time_end.setTime(self.time_end.time().fromString("10:00", "HH:mm"))
+
+        date_layout.addWidget(QLabel("التاريخ:"))
         date_layout.addWidget(self.date_select)
+        date_layout.addSpacing(10)
+        date_layout.addWidget(QLabel("من:"))
+        date_layout.addWidget(self.time_start)
+        date_layout.addWidget(QLabel("إلى:"))
+        date_layout.addWidget(self.time_end)
         layout.addWidget(date_group)
 
-        top_h = QHBoxLayout()
+        # مجموعة اختيار الفوج والطلاب
+        group_box = QGroupBox("اختيار الفوج والطلاب")
+        group_layout = QVBoxLayout(group_box)
+
         self.group_select = QComboBox()
-        self.group_select.currentIndexChanged.connect(self.load_group_students)
-        top_h.addWidget(QLabel("اختر الفوج:"))
-        top_h.addWidget(self.group_select)
-        # load_btn = QPushButton("تحميل الطلاب")
-        # load_btn.clicked.connect(self.load_group_students)
-        # top_h.addWidget(load_btn)
-        layout.addLayout(top_h)
-
-        # تعليمات للمستخدم
-        instructions = QLabel("✓ ضع علامة على الطلاب الحاضرين ثم انقر على 'حفظ الحضور'")
-        instructions.setStyleSheet("color: #666; font-size:12px; margin:5px;")
-        layout.addWidget(instructions)
-
         self.students_list = QListWidget()
-        layout.addWidget(self.students_list)
-
-        btn_h = QHBoxLayout()
-        save_btn = QPushButton("حفظ الحضور وخصم السعر")
-        save_btn.clicked.connect(self.save_presence)
-        save_btn.setStyleSheet("font-size:14px; padding:8px; background-color: #4CAF50; color: white;")
-
-        btn_h.addWidget(save_btn)
-        layout.addLayout(btn_h)
-
-        self.report_table = QTableWidget()
-        self.report_table.setColumnCount(5)
-        self.report_table.setHorizontalHeaderLabels(["الاسم","اللقب","الحالة","الرصيد قبل","الرصيد بعد"])
-        layout.addWidget(self.report_table)
-
         self.load_groups()
 
+        self.group_select.currentIndexChanged.connect(self.load_group_students)
+
+        btn_save = QPushButton("💾 حفظ الحضور وخصم السعر")
+        btn_save.clicked.connect(self.save_presence)
+
+        group_layout.addWidget(QLabel("الفوج:"))
+        group_layout.addWidget(self.group_select)
+        group_layout.addWidget(self.students_list)
+        group_layout.addWidget(btn_save)
+        layout.addWidget(group_box)
+
+        # جدول التقرير
+        self.report_table = QTableWidget(0, 5)
+        self.report_table.setHorizontalHeaderLabels(["اللقب", "الاسم", "الحالة", "الرصيد قبل", "الرصيد بعد"])
+        layout.addWidget(self.report_table)
+
+    # ============================
+    # دوال داخلية
+    # ============================
     def load_groups(self):
         conn = get_conn()
         c = conn.cursor()
@@ -81,7 +95,7 @@ class PresencePage(QWidget):
         c = conn.cursor()
         c.execute("""SELECT e.id, e.nom, e.prenom FROM etudiants e
                      JOIN etudiants_groupes eg ON e.id=eg.etudiant_id
-                     WHERE eg.groupe_id=? AND e.actif=1 ORDER BY e.nom, e.prenom""", (gid,))
+                     WHERE eg.groupe_id=%s AND e.actif=1 ORDER BY e.nom, e.prenom""", (gid,))
         rows = c.fetchall()
         conn.close()
         for r in rows:
@@ -90,79 +104,131 @@ class PresencePage(QWidget):
             item.setCheckState(Qt.Unchecked)
             self.students_list.addItem(item)
 
-    def mark_selected_present(self):
-        for item in self.students_list.selectedItems():
-            item.setCheckState(Qt.Checked)
-
-    def mark_selected_absent(self):
-        for item in self.students_list.selectedItems():
-            item.setCheckState(Qt.Unchecked)
+    def get_student_balance(self, cursor, student_id):
+        cursor.execute("SELECT balance FROM etudiants WHERE id=%s", (student_id,))
+        row = cursor.fetchone()
+        return float(row[0]) if row and row[0] is not None else 0.0
 
     def save_presence(self):
+        """Prepare presence records for preview before saving to DB."""
         gid = self.group_select.currentData()
         if not gid:
             QMessageBox.warning(self, "خطأ", "اختر فوجًا أولاً")
             return
-        
+
+        today = self.date_select.date().toString("yyyy-MM-dd")
+        start_time = self.time_start.time().toString("HH:mm")
+        end_time = self.time_end.time().toString("HH:mm")
+
+        # Prepare the pending_presences list
+        self.pending_presences = []
+        for i in range(self.students_list.count()):
+            item = self.students_list.item(i)
+            sid = item.data(Qt.UserRole)
+            student_name = item.text()
+            checked = item.checkState() == Qt.Checked
+            self.pending_presences.append({
+                "student_id": sid,
+                "name": student_name,
+                "present": checked
+            })
+
+        # Show preview in report_table
+        self.report_table.setRowCount(0)
+        for p in self.pending_presences:
+            row = self.report_table.rowCount()
+            self.report_table.insertRow(row)
+            self.report_table.setItem(row, 0, QTableWidgetItem(p["name"]))
+            self.report_table.setItem(row, 2, QTableWidgetItem("حاضر" if p["present"] else "غائب"))
+            self.report_table.setItem(row, 3, QTableWidgetItem("-"))  # Balance before
+            self.report_table.setItem(row, 4, QTableWidgetItem("-"))  # Balance after
+
+        self.report_table.resizeColumnsToContents()
+
+        # Add Confirm button if it doesn't exist
+        if not hasattr(self, "_confirm_btn"):
+            self._confirm_btn = QPushButton("✅ تأكيد الحفظ")
+            self._confirm_btn.clicked.connect(self.commit_presences)
+            self.layout().addWidget(self._confirm_btn)
+
+
+    def commit_presences(self):
+        """Actually save the presences and update balances in DB."""
+        if not hasattr(self, "pending_presences") or not self.pending_presences:
+            QMessageBox.warning(self, "خطأ", "لا يوجد حضور للحفظ")
+            return
+
+        gid = self.group_select.currentData()
+        today = self.date_select.date().toString("yyyy-MM-dd")
+        start_time = self.time_start.time().toString("HH:mm")
+        end_time = self.time_end.time().toString("HH:mm")
+
         conn = get_conn()
         c = conn.cursor()
-        c.execute("SELECT prix_seance FROM groupes WHERE id=?", (gid,))
+
+        # Get session price
+        c.execute("SELECT prix_seance FROM groupes WHERE id=%s", (gid,))
         row = c.fetchone()
         if not row:
             QMessageBox.warning(self, "خطأ", "سعر الحصة مفقود")
             conn.close()
             return
-        
         prix = float(row[0])
-        report = []
-        today = self.date_select.date().toString("yyyy-MM-dd")
-        
-        for i in range(self.students_list.count()):
-            item = self.students_list.item(i)
-            sid = item.data(Qt.UserRole)
-            student_name = item.text()
+
+        for p in self.pending_presences:
+            sid = p["student_id"]
+            # Get current balance
+            before = self.get_student_balance(c, sid)
             
-            if item.checkState() == Qt.Checked:
-                before = get_balance(sid)
-                after = debit_for_presence(sid, gid, prix,conn)
-                report.append((student_name, "حاضر", before, after))
+            if p["present"]:
+                # For present students: deduct price and set status
+                new_balance = before - prix
+                statut = "Present"
+                montant = prix
+                
+                # Update balance using column operation (more efficient)
+                c.execute("UPDATE etudiants SET balance = balance - %s WHERE id=%s", (prix, sid))
             else:
-                # تسجيل الغياب
-                c.execute("INSERT INTO presence (etudiant_id, groupe_id, date, statut, montant_debite) VALUES (?, ?, ?, ?, ?)",
-                          (sid, gid, today, "Absent", 0.0))
-                before = get_balance(sid)
-                report.append((student_name, "غائب", before, before))
-        
+                # For absent students: no deduction
+                new_balance = before
+                statut = "Absent"
+                montant = 0.0
+                # No need to update balance for absent students
+
+            # Insert presence record
+            c.execute("""INSERT INTO presence 
+                        (etudiant_id, groupe_id, date, time_start, time_end, statut, montant_debite)
+                        VALUES (%s,%s,%s,%s,%s,%s,%s)""",
+                    (sid, gid, today, start_time, end_time, statut, montant))
+
+            # Update report table with actual balances
+            for row_idx in range(self.report_table.rowCount()):
+                item_name = self.report_table.item(row_idx, 0).text()
+                if item_name == p["name"]:
+                    self.report_table.setItem(row_idx, 3, QTableWidgetItem(f"{before:.2f} DA"))
+                    self.report_table.setItem(row_idx, 4, QTableWidgetItem(f"{new_balance:.2f} DA"))
+                    break
+
         conn.commit()
         conn.close()
-        
-        # عرض التقرير
-        self.report_table.setRowCount(0)
-        for r in report:
-            row = self.report_table.rowCount()
-            self.report_table.insertRow(row)
-            
-            # فصل الاسم واللقب
-            name_parts = r[0].split(" (ID:")[0].split()
-            nom = name_parts[0] if name_parts else ""
-            prenom = " ".join(name_parts[1:]) if len(name_parts) > 1 else ""
-            
-            self.report_table.setItem(row, 0, QTableWidgetItem(nom))
-            self.report_table.setItem(row, 1, QTableWidgetItem(prenom))
-            self.report_table.setItem(row, 2, QTableWidgetItem(r[1]))
-            self.report_table.setItem(row, 3, QTableWidgetItem(f"{r[2]:.2f} DA"))
-            self.report_table.setItem(row, 4, QTableWidgetItem(f"{r[3]:.2f} DA"))
-        
-        QMessageBox.information(self, "تم", "تم حفظ الحضور بنجاح")
-        
-        # تحديث الصفحات الأخرى
+        QMessageBox.information(self, "تم", "تم حفظ الحضور وخصم السعر بنجاح")
+
+        # Clear pending presences
+        del self.pending_presences
+
+        # Remove Confirm button
+        if hasattr(self, "_confirm_btn"):
+            self._confirm_btn.setParent(None)
+            del self._confirm_btn
+
+        # Refresh callbacks
         if self.refresh_students_cb:
-            try: 
+            try:
                 self.refresh_students_cb()
-            except: 
+            except:
                 pass
         if self.refresh_groups_cb:
-            try: 
+            try:
                 self.refresh_groups_cb()
-            except: 
+            except:
                 pass

@@ -20,7 +20,10 @@ def arabic_text(txt):
     return get_display(arabic_reshaper.reshape(txt))
 
 
-def print_pos_receipt(id_etudiant, student_name, group_name, amount, remaining):
+def print_pos_receipt(id_etudiant, student_name, group_name, amount, remaining, num_copies=3):
+    """
+    num_copies: عدد مرات الطباعة
+    """
     try:
         width = 580
         y = 30
@@ -35,6 +38,7 @@ def print_pos_receipt(id_etudiant, student_name, group_name, amount, remaining):
         font_title = ImageFont.truetype(font_path, 32)
         font_med = ImageFont.truetype(font_path, 28)
 
+        # إنشاء صورة الإيصال مرة واحدة (حتى لا نعيد الرسم في كل نسخة)
         img = Image.new("RGB", (width, 2500), "white")
         draw = ImageDraw.Draw(img)
 
@@ -66,11 +70,11 @@ def print_pos_receipt(id_etudiant, student_name, group_name, amount, remaining):
         # --- Payment Info ---
         info_data = [
             f"التاريخ: {datetime.now().strftime('%Y/%m/%d %H:%M')}",
-            f"رقم التسجيل: {id_etudiant}",  # تمت الإضافة هنا
+            f"رقم التسجيل: {id_etudiant}",
             f"الطالب: {student_name}",
             f"الفوج: {group_name}",
-            f"المبلغ المدفوع: {amount:,.2f} دج",  # تحسين تنسيق الأرقام
-            f"المستحقات الباقية: {remaining:,.2f} دج",  # تحسين تنسيق الأرقام
+            f"المبلغ المدفوع: {amount:,.2f} دج",
+            f"المستحقات الباقية: {remaining:,.2f} دج",
         ]
 
         for line in info_data:
@@ -97,40 +101,42 @@ def print_pos_receipt(id_etudiant, student_name, group_name, amount, remaining):
             y += 40
 
         img = img.crop((0, 0, width, y + 40))
-
         temp_path = os.path.join(os.getcwd(), "temp_receipt.bmp")
         img.save(temp_path)
 
-        # --- Print directly ---
-        printer_name = win32print.GetDefaultPrinter()
-        hprinter = win32print.OpenPrinter(printer_name)
-        hdc = win32ui.CreateDC()
-        hdc.CreatePrinterDC(printer_name)
-        hdc.StartDoc("Receipt")
-        hdc.StartPage()
+        # --- Print multiple copies ---
+        for copy_num in range(num_copies):
+            print(f"🖨️ طباعة النسخة رقم {copy_num + 1} من {num_copies}")
+            printer_name = win32print.GetDefaultPrinter()
+            hprinter = win32print.OpenPrinter(printer_name)
+            hdc = win32ui.CreateDC()
+            hdc.CreatePrinterDC(printer_name)
+            hdc.StartDoc("Receipt")
+            hdc.StartPage()
 
-        bmp = Image.open(temp_path)
-        dib = ImageWin.Dib(bmp)
-        dib.draw(hdc.GetHandleOutput(), (0, 0, bmp.width, bmp.height))
+            bmp = Image.open(temp_path)
+            dib = ImageWin.Dib(bmp)
+            dib.draw(hdc.GetHandleOutput(), (0, 0, bmp.width, bmp.height))
 
-        hdc.EndPage()
-        hdc.EndDoc()
-        hdc.DeleteDC()
+            hdc.EndPage()
+            hdc.EndDoc()
+            hdc.DeleteDC()
 
-        # --- Cut command (ESC/POS) ---
-        CUT = b'\x1d\x56\x00'  # Full cut
-        try:
-            hPrinter = win32print.OpenPrinter(printer_name)
-            hJob = win32print.StartDocPrinter(hPrinter, 1, ("Cut", None, "RAW"))
-            win32print.StartPagePrinter(hPrinter)
-            win32print.WritePrinter(hPrinter, CUT)
-            win32print.EndPagePrinter(hPrinter)
-            win32print.EndDocPrinter(hPrinter)
-            win32print.ClosePrinter(hPrinter)
-        except Exception as e:
-            print(f"⚠️ لم يتم تنفيذ القص: {e}")
+            # --- قص الورقة بعد كل نسخة ---
+            CUT = b'\x1d\x56\x00'  # Full cut
+            try:
+                hPrinter = win32print.OpenPrinter(printer_name)
+                hJob = win32print.StartDocPrinter(hPrinter, 1, ("Cut", None, "RAW"))
+                win32print.StartPagePrinter(hPrinter)
+                win32print.WritePrinter(hPrinter, CUT)
+                win32print.EndPagePrinter(hPrinter)
+                win32print.EndDocPrinter(hPrinter)
+                win32print.ClosePrinter(hPrinter)
+            except Exception as e:
+                print(f"⚠️ لم يتم تنفيذ القص: {e}")
 
-        win32print.ClosePrinter(hprinter)
+            win32print.ClosePrinter(hprinter)
+
         os.remove(temp_path)
 
     except Exception as e:

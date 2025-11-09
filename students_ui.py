@@ -1,7 +1,7 @@
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QLabel, QHBoxLayout, QLineEdit, QPushButton, QTableWidget,
     QTableWidgetItem, QMessageBox, QComboBox, QTabWidget, QTextEdit,
-    QDateEdit, QFormLayout, QGroupBox, QInputDialog
+    QDateEdit, QFormLayout, QGroupBox, QInputDialog, QCheckBox
 )
 from PyQt5.QtCore import Qt, QDate
 from functools import partial
@@ -65,8 +65,8 @@ class StudentsPage(QWidget):
         self.notes.setMaximumHeight(60)
         
         form_layout.addRow("رقم التسجيل:", self.id_etudiant)
-        form_layout.addRow("الاسم:", self.nom)
         form_layout.addRow("اللقب:", self.prenom)
+        form_layout.addRow("الاسم:", self.nom)
         form_layout.addRow("تاريخ الميلاد:", self.date_naissance)
         form_layout.addRow("المستوى:", self.niveau)
         form_layout.addRow("الهاتف:", self.tel)
@@ -91,6 +91,9 @@ class StudentsPage(QWidget):
         self.search_input = QLineEdit()
         self.search_input.setPlaceholderText("ابحث عن طالب...")
         self.search_input.textChanged.connect(self.load_students)
+
+        self.exact_match_checkbox = QCheckBox("بحث متطابق")
+        self.exact_match_checkbox.stateChanged.connect(self.load_students)
         
         self.niveau_filter = QComboBox()
         self.niveau_filter.addItems(["جميع المستويات", "الابتدائي","متوسط","الثانوي","بكالوريا","جامعي"])
@@ -99,12 +102,13 @@ class StudentsPage(QWidget):
         filter_layout.addWidget(QLabel("المستوى:"))
         filter_layout.addWidget(self.niveau_filter)
         filter_layout.addWidget(self.search_input)
+        filter_layout.addWidget(self.exact_match_checkbox) 
         
         list_layout.addLayout(filter_layout)
         
         self.table = QTableWidget()
-        self.table.setColumnCount(11)  # تم التصحيح من 10 إلى 11
-        self.table.setHorizontalHeaderLabels(["ID", "رقم التسجيل", "الاسم", "اللقب", "المستوى", "هاتف", "البريد", "ولي الأمر", "الأفواج", "الرصيد", "إجراءات"])
+        self.table.setColumnCount(11)  
+        self.table.setHorizontalHeaderLabels(["رقم التسجيل",  "اللقب","الاسم", "تاريخ الميلاد", "المستوى", "هاتف", "البريد", "ولي الأمر", "الأفواج", "الرصيد", "إجراءات"])
 
         list_layout.addWidget(self.table)
 
@@ -116,25 +120,28 @@ class StudentsPage(QWidget):
     def add_student(self):
         nom = self.nom.text().strip()
         prenom = self.prenom.text().strip()
-        if not nom or not prenom:
-            QMessageBox.warning(self, "خطأ", "الاسم واللقب مطلوبان")
+        id_etu = self.id_etudiant.text().strip()
+        if not nom or not prenom or not id_etu:
+            QMessageBox.warning(self, "خطأ", "الاسم واللقب ورقم التسجيل مطلوبان")
             return
         
         conn = get_conn()
         c = conn.cursor()
+        
+        # التغيير: استخدام %s بدلاً من ? واستخدام NOW() بدلاً من date('now')
         c.execute("""INSERT INTO etudiants 
                     (nom, id_etudiant, prenom, date_naissance, niveau, telephone, email, adresse, nom_parent, tel_parent, notes, date_inscription) 
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, date('now'))""",  # تم التصحيح - إضافة ? للnotes
-                  (nom, self.id_etudiant.text(), prenom, self.date_naissance.date().toString("yyyy-MM-dd"), 
-                   self.niveau.currentText(), self.tel.text(), self.email.text(),
-                   self.adresse.toPlainText(), self.nom_parent.text(), 
-                   self.tel_parent.text(), self.notes.toPlainText()))
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())""",
+                (nom, self.id_etudiant.text(), prenom, self.date_naissance.date().toString("yyyy-MM-dd"), 
+                self.niveau.currentText(), self.tel.text(), self.email.text(),
+                self.adresse.toPlainText(), self.nom_parent.text(), 
+                self.tel_parent.text(), self.notes.toPlainText()))
         conn.commit()
         conn.close()
         
-        # تنظيف الحقول
+        # تنظيف الحقول (يبقى كما هو)
         for widget in [self.id_etudiant, self.nom, self.prenom, self.tel, self.email, self.adresse,
-                      self.nom_parent, self.tel_parent, self.notes]:
+                    self.nom_parent, self.tel_parent, self.notes]:
             if isinstance(widget, QLineEdit):
                 widget.clear()
             elif isinstance(widget, QTextEdit):
@@ -147,29 +154,77 @@ class StudentsPage(QWidget):
     def load_students(self):
         search = self.search_input.text().strip()
         niveau_filter = self.niveau_filter.currentText()
-        
+        exact_match = self.exact_match_checkbox.isChecked()
+
         conn = get_conn()
         c = conn.cursor()
 
-        query = "SELECT id, id_etudiant, nom, prenom, niveau, telephone, email, nom_parent FROM etudiants WHERE actif=1"
+        query = """
+            SELECT id, id_etudiant, nom, prenom, date_naissance, niveau, telephone, email, nom_parent, balance
+            FROM etudiants 
+            WHERE actif = 1
+        """
         params = []
-        
+
         if search:
-            query += " AND (nom LIKE ? OR prenom LIKE ? OR id_etudiant LIKE ? OR telephone LIKE ?)"
-            params.extend([f"%{search}%", f"%{search}%", f"%{search}%", f"%{search}%"])
-        
+            words = search.split()
+            operator = "=" if exact_match else "LIKE"
+
+            # Préparer valeur selon mode exact ou partiel
+            def pattern(value):
+                return value if exact_match else f"%{value}%"
+
+            # Ensemble des combinaisons possibles
+            conditions = []
+
+            # ---- 1️⃣ Recherche directe par ID ----
+            conditions.append(f"id_etudiant {operator} %s")
+            params.append(pattern(search))
+
+            # ---- 2️⃣ Recherche sur nom, prenom seuls ----
+            conditions.append(f"nom {operator} %s")
+            conditions.append(f"prenom {operator} %s")
+            params.extend([pattern(search), pattern(search)])
+
+            # ---- 3️⃣ Recherche sur combinaisons nom+prenom / prenom+nom ----
+            conditions.append(f"CONCAT(nom, ' ', prenom) {operator} %s")
+            conditions.append(f"CONCAT(prenom, ' ', nom) {operator} %s")
+            params.extend([pattern(search), pattern(search)])
+
+            # ---- 4️⃣ Recherche avec date_naissance (texte partiel ou exact) ----
+            conditions.append(f"CONCAT(nom, ' ', prenom, ' ', date_naissance) {operator} %s")
+            conditions.append(f"CONCAT(prenom, ' ', nom, ' ', date_naissance) {operator} %s")
+            conditions.append(f"CONCAT(nom, ' ', date_naissance) {operator} %s")
+            conditions.append(f"CONCAT(prenom, ' ', date_naissance) {operator} %s")
+            params.extend([pattern(search)] * 4)
+
+            # ---- 5️⃣ Si plusieurs mots, générer combinaisons intelligentes ----
+            if len(words) >= 2:
+                # nom + prenom
+                conditions.append(f"CONCAT(nom, ' ', prenom) {operator} %s")
+                conditions.append(f"CONCAT(prenom, ' ', nom) {operator} %s")
+                params.extend([pattern(" ".join(words)), pattern(" ".join(words))])
+
+            if len(words) >= 3:
+                # nom + prenom + date ou variantes
+                conditions.append(f"CONCAT(nom, ' ', prenom, ' ', date_naissance) {operator} %s")
+                conditions.append(f"CONCAT(prenom, ' ', nom, ' ', date_naissance) {operator} %s")
+                params.extend([pattern(" ".join(words)), pattern(" ".join(words))])
+
+            query += " AND (" + " OR ".join(conditions) + ")"
+
         if niveau_filter != "جميع المستويات":
-            query += " AND niveau = ?"
+            query += " AND niveau = %s"
             params.append(niveau_filter)
-        
+
         query += " ORDER BY nom, prenom"
+
         c.execute(query, params)
         rows = c.fetchall()
         conn.close()
-        
+
+        # === Affichage dans le tableau ===
         self.table.setRowCount(0)
-        
-        # تحديث الإحصائيات
         total_students = len(rows)
         self.findChild(QLabel, "total_students").setText(f"عدد الطلاب: {total_students}")
 
@@ -177,161 +232,166 @@ class StudentsPage(QWidget):
             row = self.table.rowCount()
             self.table.insertRow(row)
             
-            self.table.setItem(row, 0, QTableWidgetItem(str(r[0])))  # ID
-            self.table.setItem(row, 1, QTableWidgetItem(r[1] or ""))  # رقم التسجيل
-            self.table.setItem(row, 2, QTableWidgetItem(r[2]))  # الاسم
-            self.table.setItem(row, 3, QTableWidgetItem(r[3]))  # اللقب
-            self.table.setItem(row, 4, QTableWidgetItem(r[4]))  # المستوى
-            self.table.setItem(row, 5, QTableWidgetItem(r[5] or ""))  # الهاتف
-            self.table.setItem(row, 6, QTableWidgetItem(r[6] or ""))  # البريد
-            self.table.setItem(row, 7, QTableWidgetItem(r[7] or ""))  # ولي الأمر
+            # Corrected indices:
+            # r[0] = id (database ID)
+            # r[1] = id_etudiant (registration number)
+            # r[2] = nom
+            # r[3] = prenom
+            # r[4] = date_naissance
+            # r[5] = niveau
+            # r[6] = telephone
+            # r[7] = email
+            # r[8] = nom_parent
+            # r[9] = balance
             
-            # جلب الأفواج المنتمي إليها الطالب
-            groups = get_student_groups(r[0])
-            if groups:
-                group_names = "، ".join([g[1] for g in groups])
-            else:
-                group_names = "بدون فوج"
-            self.table.setItem(row, 8, QTableWidgetItem(group_names))  # الأفواج
+            self.table.setItem(row, 0, QTableWidgetItem(str(r[1])))  # id_etudiant
+            self.table.setItem(row, 1, QTableWidgetItem(r[3])) # prenom
+            self.table.setItem(row, 2, QTableWidgetItem(r[2] or ""))       # nom
+            self.table.setItem(row, 3, QTableWidgetItem(str(r[4]) if r[4] else "")) # date_naissance
+            self.table.setItem(row, 4, QTableWidgetItem(r[5]))       # niveau
+            self.table.setItem(row, 5, QTableWidgetItem(r[6] or "")) # telephone
+            self.table.setItem(row, 6, QTableWidgetItem(r[7] or "")) # email
+            self.table.setItem(row, 7, QTableWidgetItem(r[8] or "")) # nom_parent
 
-            # الرصيد
-            balance = get_balance(r[0])
-            balance_item = QTableWidgetItem(f"{balance:,.2f} DA")
-            if balance < 0:
+            # FIXED: Use r[0] (database ID) for get_student_groups instead of r[1]
+            groups = get_student_groups(r[0])  # Use database ID, not registration number
+            group_names = "، ".join([g[1] for g in groups]) if groups else "بدون فوج"
+            self.table.setItem(row, 8, QTableWidgetItem(group_names))
+
+            balance_item = QTableWidgetItem(f"{r[9]:,.2f} DA")
+            if r[9] < 0:
                 balance_item.setForeground(Qt.red)
-            self.table.setItem(row, 9, balance_item)  # الرصيد
-            
-            # أزرار الإجراءات - تصميم محسن
-            actions_widget = QWidget()
-            actions_layout = QHBoxLayout(actions_widget)
-            actions_layout.setContentsMargins(4, 4, 4, 4)
-            actions_layout.setSpacing(4)
-            
-            # زر الدفع - لون أخضر
-            pay_btn = QPushButton("💳 دفع")
-            pay_btn.clicked.connect(partial(self.add_payment_dialog, r[0]))
-            pay_btn.setStyleSheet("""
-                QPushButton {
-                    background-color: #28a745;
-                    color: white;
-                    font-weight: bold;
-                    padding: 6px 10px;
-                    border: none;
-                    border-radius: 4px;
-                    min-width: 60px;
-                }
-                QPushButton:hover {
-                    background-color: #218838;
-                }
-                QPushButton:pressed {
-                    background-color: #1e7e34;
-                }
-            """)
-            pay_btn.setCursor(Qt.PointingHandCursor)
+            self.table.setItem(row, 9, balance_item)
 
-            # زر التعديل - لون أزرق
-            edit_btn = QPushButton("✏️ تعديل")
-            edit_btn.clicked.connect(partial(self.edit_student, r[0]))
-            edit_btn.setStyleSheet("""
-                QPushButton {
-                    background-color: #007bff;
-                    color: white;
-                    font-weight: bold;
-                    padding: 6px 10px;
-                    border: none;
-                    border-radius: 4px;
-                    min-width: 60px;
-                }
-                QPushButton:hover {
-                    background-color: #0069d9;
-                }
-                QPushButton:pressed {
-                    background-color: #0062cc;
-                }
-            """)
-            edit_btn.setCursor(Qt.PointingHandCursor)
+            actions_widget = self.create_actions_widget(r[0])  # Use database ID for actions
+            self.table.setCellWidget(row, 10, actions_widget)
 
-            # زر الحذف - لون أحمر
-            delete_btn = QPushButton("🗑️ حذف")
-            delete_btn.clicked.connect(partial(self.delete_student, r[0]))
-            delete_btn.setStyleSheet("""
-                QPushButton {
-                    background-color: #dc3545;
-                    color: white;
-                    font-weight: bold;
-                    padding: 6px 10px;
-                    border: none;
-                    border-radius: 4px;
-                    min-width: 60px;
-                }
-                QPushButton:hover {
-                    background-color: #c82333;
-                }
-                QPushButton:pressed {
-                    background-color: #bd2130;
-                }
-            """)
-            delete_btn.setCursor(Qt.PointingHandCursor)
+        self.table.resizeColumnsToContents()
 
-            # زر الطباعة - لون بنفسجي
-            print_btn = QPushButton("🖨️ طباعة")
-            print_btn.setStyleSheet("""
-                QPushButton {
-                    background-color: #6f42c1;
-                    color: white;
-                    font-weight: bold;
-                    padding: 6px 10px;
-                    border: none;
-                    border-radius: 4px;
-                    min-width: 60px;
-                }
-                QPushButton:hover {
-                    background-color: #5a32a3;
-                }
-                QPushButton:pressed {
-                    background-color: #4c2b87;
-                }
-            """)
-            print_btn.setCursor(Qt.PointingHandCursor)
-            print_btn.clicked.connect(partial(self.print_student_receipt, r[0]))
 
-            # إضافة الأزرار إلى التخطيط
-            actions_layout.addWidget(print_btn)
-            actions_layout.addWidget(pay_btn)
-            actions_layout.addWidget(edit_btn)
-            actions_layout.addWidget(delete_btn)
-            actions_layout.addStretch()  # لدفع الأزرار إلى اليمين
+    def create_actions_widget(self, student_id):
+        """
+        Returns a QWidget containing the action buttons (Print, Pay, Edit, Delete)
+        for the student row. Uses the same styles and callbacks as in your previous code.
+        """
+        actions_widget = QWidget()
+        actions_layout = QHBoxLayout(actions_widget)
+        actions_layout.setContentsMargins(4, 4, 4, 4)
+        actions_layout.setSpacing(4)
 
-            self.table.setCellWidget(row, 10, actions_widget)  # الإجراءات - العمود 10
-        
-        # ضبط عرض الأعمدة ليكون أكثر ملاءمة
-        self.table.setColumnWidth(0, 50)   # ID
-        self.table.setColumnWidth(1, 100)  # رقم التسجيل
-        self.table.setColumnWidth(2, 100)  # الاسم
-        self.table.setColumnWidth(3, 100)  # اللقب
-        self.table.setColumnWidth(4, 80)   # المستوى
-        self.table.setColumnWidth(5, 100)  # الهاتف
-        self.table.setColumnWidth(6, 120)  # البريد
-        self.table.setColumnWidth(7, 100)  # ولي الأمر
-        self.table.setColumnWidth(8, 150)  # الأفواج
-        self.table.setColumnWidth(9, 100)  # الرصيد
-        self.table.setColumnWidth(10, 300)  # الإجراءات (عرض أكبر للأزرار)
+        # Print button (purple)
+        print_btn = QPushButton("طباعة")
+        print_btn.setCursor(Qt.PointingHandCursor)
+        print_btn.setStyleSheet("""
+            QPushButton {
+                background-color: #6f42c1;
+                color: white;
+                font-weight: bold;
+                padding: 6px 10px;
+                border: none;
+                border-radius: 4px;
+                min-width: 60px;
+            }
+            QPushButton:hover {
+                background-color: #5a32a3;
+            }
+            QPushButton:pressed {
+                background-color: #4c2b87;
+            }
+        """)
+        print_btn.clicked.connect(partial(self.print_student_receipt, student_id))
+
+        # Pay button (green)
+        pay_btn = QPushButton("دفع")
+        pay_btn.setCursor(Qt.PointingHandCursor)
+        pay_btn.setStyleSheet("""
+            QPushButton {
+                background-color: #28a745;
+                color: white;
+                font-weight: bold;
+                padding: 6px 10px;
+                border: none;
+                border-radius: 4px;
+                min-width: 60px;
+            }
+            QPushButton:hover {
+                background-color: #218838;
+            }
+            QPushButton:pressed {
+                background-color: #1e7e34;
+            }
+        """)
+        pay_btn.clicked.connect(partial(self.add_payment_dialog, student_id))
+
+        # Edit button (blue)
+        edit_btn = QPushButton("تعديل")
+        edit_btn.setCursor(Qt.PointingHandCursor)
+        edit_btn.setStyleSheet("""
+            QPushButton {
+                background-color: #007bff;
+                color: white;
+                font-weight: bold;
+                padding: 6px 10px;
+                border: none;
+                border-radius: 4px;
+                min-width: 60px;
+            }
+            QPushButton:hover {
+                background-color: #0069d9;
+            }
+            QPushButton:pressed {
+                background-color: #0062cc;
+            }
+        """)
+        edit_btn.clicked.connect(partial(self.edit_student, student_id))
+
+        # Delete button (red)
+        delete_btn = QPushButton("حذف")
+        delete_btn.setCursor(Qt.PointingHandCursor)
+        delete_btn.setStyleSheet("""
+            QPushButton {
+                background-color: #dc3545;
+                color: white;
+                font-weight: bold;
+                padding: 6px 10px;
+                border: none;
+                border-radius: 4px;
+                min-width: 60px;
+            }
+            QPushButton:hover {
+                background-color: #c82333;
+            }
+            QPushButton:pressed {
+                background-color: #bd2130;
+            }
+        """)
+        delete_btn.clicked.connect(partial(self.delete_student, student_id))
+
+        # Add buttons to layout (order as you had)
+        actions_layout.addWidget(print_btn)
+        actions_layout.addWidget(pay_btn)
+        actions_layout.addWidget(edit_btn)
+        actions_layout.addWidget(delete_btn)
+        actions_layout.addStretch()
+
+        return actions_widget
+
 
     def add_payment_dialog(self, student_id):
         conn = get_conn()
         c = conn.cursor()
         
         # جلب رقم التسجيل مع البيانات الأخرى
-        c.execute("SELECT id_etudiant, nom, prenom FROM etudiants WHERE id=?", (student_id,))
+        c.execute("SELECT id_etudiant, nom, prenom, balance FROM etudiants WHERE id=%s", (student_id,))
         result = c.fetchone()
-        conn.close()
-
+        
         if not result:
+            conn.close()
             QMessageBox.warning(self, "خطأ", "الطالب غير موجود في قاعدة البيانات.")
             return
 
-        id_etudiant, nom, prenom = result  # تم التصحيح هنا
-        full_name = f"{prenom} {nom}"
+        id_etudiant, nom, prenom, current_balance = result
+        full_name = f" {nom} {prenom}"
 
         # الحصول على الأفواج المنتمي إليها الطالب
         groups = get_student_groups(student_id)
@@ -343,29 +403,55 @@ class StudentsPage(QWidget):
 
         # فتح نافذة إدخال مبلغ الدفع
         montant, ok = QInputDialog.getDouble(
-            self, "إضافة دفعة", f"الطالب: {full_name}\nرقم التسجيل: {id_etudiant}\nالفوج: {group_text}\n\nأدخل المبلغ:", 0.0, 0.0, 1000000, 2
+            self, "إضافة دفعة", f"الطالب: {full_name}\nرقم التسجيل: {id_etudiant}\nالفوج: {group_text}\nالرصيد الحالي: {current_balance:,.2f} DA\n\nأدخل المبلغ:", 0.0, 0.0, 1000000, 2
         )
 
         if ok and montant > 0:
-            add_payment(student_id, montant)
+            # طلب عدد النسخ من المستخدم
+            num_copies, ok_copies = QInputDialog.getInt(
+                self,
+                "عدد النسخ",
+                "كم نسخة من الوصل تريد طباعتها؟",
+                3,   # القيمة الافتراضية
+                1,   # الحد الأدنى
+                10   # الحد الأقصى
+            )
+            if not ok_copies:
+                num_copies = 1  # في حال الإلغاء، نسخة واحدة فقط
+            
+            # تحديث الرصيد في جدول الطلاب
+            new_balance = current_balance + montant
+            c.execute("UPDATE etudiants SET balance = %s WHERE id = %s", (new_balance, student_id))
+            
+            # إضافة الدفعة إلى جدول المدفوعات
+            from datetime import date
+            today = date.today()
+            c.execute(
+                "INSERT INTO paiements (etudiant_id, montant, date_paiement) VALUES (%s, %s, %s)",
+                (student_id, montant, today)
+            )
+            
+            conn.commit()
+            conn.close()
 
-            # حساب الرصيد المتبقي
-            reste = get_balance(student_id)
-
-            # ✅ طباعة فورية على طابعة POS
+            # ✅ الطباعة بعدد النسخ المحدد
             try:
                 print_pos_receipt(
-                    id_etudiant=id_etudiant,  # تم التصحيح هنا
+                    id_etudiant=id_etudiant,
                     student_name=full_name,
                     group_name=group_text,
                     amount=montant,
-                    remaining=reste,
+                    remaining=new_balance,  # استخدام الرصيد الجديد
+                    num_copies=num_copies
                 )
             except Exception as e:
                 QMessageBox.warning(self, "خطأ في الطباعة", f"تعذر الطباعة:\n{e}")
 
-            QMessageBox.information(self, "تم", f"تم تسجيل الدفع بنجاح للطالب {full_name}.")
+            QMessageBox.information(self, "تم", f"تم تسجيل الدفع بنجاح للطالب {full_name}.\nالرصيد الجديد: {new_balance:,.2f} DA")
             self.load_students()
+        else:
+            conn.close()
+
 
 
 
@@ -379,17 +465,17 @@ class StudentsPage(QWidget):
             conn = get_conn()
             c = conn.cursor()
             try:
-                # حذف كل البيانات المرتبطة بالطالب
-                c.execute("DELETE FROM etudiants_groupes WHERE etudiant_id=?", (student_id,))
-                c.execute("DELETE FROM paiements WHERE etudiant_id=?", (student_id,))
-                c.execute("DELETE FROM etudiants WHERE id=?", (student_id,))
+                # التغيير: استخدام %s بدلاً من ?
+                c.execute("DELETE FROM etudiants_groupes WHERE etudiant_id=%s", (student_id,))
+                c.execute("DELETE FROM paiements WHERE etudiant_id=%s", (student_id,))
+                c.execute("DELETE FROM etudiants WHERE id=%s", (student_id,))
                 conn.commit()
             except Exception as e:
                 QMessageBox.warning(self, "خطأ", f"حدث خطأ أثناء الحذف: {e}")
             finally:
                 conn.close()
 
-            # تحديث القوائم بعد الحذف
+            # تحديث القوائم بعد الحذف (يبقى كما هو)
             self.load_students()
             if self.refresh_groups_cb:
                 self.refresh_groups_cb()
@@ -402,7 +488,7 @@ class StudentsPage(QWidget):
         conn = get_conn()
         c = conn.cursor()
         c.execute("""SELECT nom, prenom, date_naissance, niveau, telephone, email, adresse, nom_parent, tel_parent, notes 
-                    FROM etudiants WHERE id=?""", (student_id,))
+                    FROM etudiants WHERE id=%s""", (student_id,))
         row = c.fetchone()
         conn.close()
 
@@ -438,8 +524,8 @@ class StudentsPage(QWidget):
         notes_edit = QTextEdit(row[9] or "")
         notes_edit.setMaximumHeight(60)
 
-        form.addRow("الاسم:", nom_edit)
         form.addRow("اللقب:", prenom_edit)
+        form.addRow("الاسم:", nom_edit)
         form.addRow("تاريخ الميلاد:", date_edit)
         form.addRow("المستوى:", niveau_edit)
         form.addRow("الهاتف:", tel_edit)
@@ -460,8 +546,8 @@ class StudentsPage(QWidget):
             c = conn.cursor()
             c.execute("""
                 UPDATE etudiants
-                SET nom=?, prenom=?, date_naissance=?, niveau=?, telephone=?, email=?, adresse=?, nom_parent=?, tel_parent=?, notes=?
-                WHERE id=?
+                SET nom=%s, prenom=%s, date_naissance=%s, niveau=%s, telephone=%s, email=%s, adresse=%s, nom_parent=%s, tel_parent=%s, notes=%s
+                WHERE id=%s
             """, (
                 nom_edit.text().strip(), prenom_edit.text().strip(),
                 date_edit.date().toString("yyyy-MM-dd"), niveau_edit.currentText(),
@@ -485,10 +571,10 @@ class StudentsPage(QWidget):
 
 
     def print_student_receipt(self, student_id):
-        """طباعة إيصال يدوي مع إدخال المبلغ"""
+        """طباعة إيصال يدوي مع إدخال المبلغ وعدد النسخ"""
         conn = get_conn()
         c = conn.cursor()
-        c.execute("SELECT id_etudiant, nom, prenom FROM etudiants WHERE id=?", (student_id,))
+        c.execute("SELECT id_etudiant, nom, prenom FROM etudiants WHERE id=%s", (student_id,))
         result = c.fetchone()
         conn.close()
 
@@ -496,7 +582,7 @@ class StudentsPage(QWidget):
             QMessageBox.warning(self, "خطأ", "الطالب غير موجود في قاعدة البيانات.")
             return
 
-        id_etudiant, nom, prenom = result  # تم التصحيح هنا
+        id_etudiant, nom, prenom = result
         full_name = f"{prenom} {nom}"
 
         # جلب الأفواج
@@ -506,31 +592,51 @@ class StudentsPage(QWidget):
         else:
             group_names = "بدون فوج"
 
-        # فتح نافذة لإدخال المبلغ المراد طباعته
+        # --- إدخال المبلغ ---
         montant, ok = QInputDialog.getDouble(
-            self, "إدخال المبلغ", 
-            f"الطالب: {full_name}\nرقم التسجيل: {id_etudiant}\nالفوج: {group_names}\n\nأدخل المبلغ المراد طباعته:", 
+            self,
+            "إدخال المبلغ",
+            f"الطالب: {full_name}\nرقم التسجيل: {id_etudiant}\nالفوج: {group_names}\n\nأدخل المبلغ المراد طباعته:",
             0.0, 0.0, 1000000, 2
         )
 
         if not ok:
             return  # تم الإلغاء
 
-        # حساب المستحقات المتبقية (من قاعدة البيانات)
+        # --- إدخال عدد النسخ ---
+        copies, ok2 = QInputDialog.getInt(
+            self,
+            "عدد النسخ",
+            "كم نسخة من الوصل تريد طباعتها؟",
+            3,   # القيمة الافتراضية
+            1,   # الحد الأدنى
+            10   # الحد الأقصى (يمكن تغييره)
+        )
+
+        if not ok2:
+            return  # تم الإلغاء
+
+        # --- حساب المستحقات المتبقية ---
         balance = get_balance(student_id)
 
+        # --- الطباعة بعدد النسخ المحدد ---
         try:
-            # استدعاء كود الطباعة الجديد مع رقم التسجيل
-            print_pos_receipt(
-                id_etudiant=id_etudiant,  # تم التصحيح هنا
-                student_name=full_name,
-                group_name=group_names,
-                amount=montant,
-                remaining=balance
+            for i in range(copies):
+                print_pos_receipt(
+                    id_etudiant=id_etudiant,
+                    student_name=full_name,
+                    group_name=group_names,
+                    amount=montant,
+                    remaining=balance
+                )
+            QMessageBox.information(
+                self,
+                "تمت الطباعة",
+                f"✅ تم إرسال {copies} نسخة من الإيصال إلى الطابعة بنجاح."
             )
-            QMessageBox.information(self, "تم", "تم إرسال الإيصال إلى الطابعة بنجاح.")
         except Exception as e:
             QMessageBox.warning(self, "خطأ في الطباعة", f"تعذر الطباعة:\n{e}")
+
 
 
 

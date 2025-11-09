@@ -4,6 +4,7 @@ from PyQt5.QtWidgets import (
 )
 from PyQt5.QtCore import Qt
 from database import get_conn
+from PyQt5.QtGui import QFont
 
 class GroupsPage(QWidget):
     def __init__(self, refresh_students_cb=None):
@@ -16,12 +17,12 @@ class GroupsPage(QWidget):
         self.setLayoutDirection(Qt.RightToLeft)
         layout = QVBoxLayout(self)
         title = QLabel("الأفواج")
-        title.setStyleSheet("font-weight:bold; font-size:16px;")
+        title.setStyleSheet("font-weight:bold; font-size:18px;")
         layout.addWidget(title)
 
         self.tabs = QTabWidget()
         
-        # تبويب إضافة فوج
+        # ✅ تبويب إضافة فوج
         add_tab = QWidget()
         add_layout = QVBoxLayout(add_tab)
         
@@ -40,13 +41,24 @@ class GroupsPage(QWidget):
         add_layout.addWidget(form_group)
         
         add_btn = QPushButton("إنشاء الفوج")
+        add_btn.setFont(QFont("Arial", 11))
         add_btn.clicked.connect(self.add_group)
         add_layout.addWidget(add_btn)
         
-        # تبويب قائمة الأفواج
+        # ✅ تبويب قائمة الأفواج
         list_tab = QWidget()
         list_layout = QVBoxLayout(list_tab)
         
+        # 🔍 مربع البحث
+        search_layout = QHBoxLayout()
+        self.search_input = QLineEdit()
+        self.search_input.setPlaceholderText("ابحث عن فوج...")
+        self.search_input.textChanged.connect(self.search_groups)
+        search_layout.addWidget(QLabel("بحث:"))
+        search_layout.addWidget(self.search_input)
+        list_layout.addLayout(search_layout)
+
+        # جدول عرض الأفواج
         self.table = QTableWidget()
         self.table.setColumnCount(7)
         self.table.setHorizontalHeaderLabels(["ID","اسم الفوج","سعر الحصة","السعة","عدد الطلاب","تعديل","حذف"])
@@ -78,14 +90,13 @@ class GroupsPage(QWidget):
         try:
             c.execute("""
                 INSERT INTO groupes (nom, prix_seance, capacite_max, actif) 
-                VALUES (?, ?, ?, 1)
+                VALUES (%s, %s, %s, 1)
             """, (nom, prix_f, capacite_i))
             conn.commit()
         except Exception as e:
             QMessageBox.warning(self, "خطأ", str(e))
         conn.close()
         
-        # تنظيف الحقول
         self.nom.clear()
         self.prix.clear()
         self.capacite.setText("20")
@@ -93,18 +104,22 @@ class GroupsPage(QWidget):
         if self.refresh_students_cb:
             self.refresh_students_cb()
 
-    def load_groups(self):
+    def load_groups(self, search_text=""):
         conn = get_conn()
         c = conn.cursor()
-        c.execute("""
+        query = """
             SELECT g.id, g.nom, g.prix_seance, g.capacite_max,
                    COUNT(eg.etudiant_id) as student_count
             FROM groupes g 
             LEFT JOIN etudiants_groupes eg ON g.id = eg.groupe_id 
             WHERE g.actif=1
-            GROUP BY g.id
-            ORDER BY g.id DESC
-        """)
+        """
+        params = ()
+        if search_text:
+            query += " AND g.nom LIKE %s"
+            params = (f"%{search_text}%",)
+        query += " GROUP BY g.id ORDER BY g.id DESC"
+        c.execute(query, params)
         rows = c.fetchall()
         conn.close()
         
@@ -119,27 +134,29 @@ class GroupsPage(QWidget):
             self.table.setItem(row, 3, QTableWidgetItem(str(r[3])))
             self.table.setItem(row, 4, QTableWidgetItem(str(r[4])))
 
-            # زر التعديل
             edit_btn = QPushButton("تعديل")
             edit_btn.clicked.connect(lambda checked, gid=r[0]: self.edit_group(gid))
             self.table.setCellWidget(row, 5, edit_btn)
 
-            # زر الحذف
             del_btn = QPushButton("حذف")
             del_btn.clicked.connect(lambda checked, gid=r[0]: self.delete_group(gid))
             self.table.setCellWidget(row, 6, del_btn)
 
+    # 🔍 دالة البحث
+    def search_groups(self):
+        text = self.search_input.text().strip()
+        self.load_groups(text)
+
     def edit_group(self, group_id):
         conn = get_conn()
         c = conn.cursor()
-        c.execute("SELECT nom, prix_seance, capacite_max FROM groupes WHERE id=?", (group_id,))
+        c.execute("SELECT nom, prix_seance, capacite_max FROM groupes WHERE id=%s", (group_id,))
         row = c.fetchone()
         conn.close()
         if not row:
             QMessageBox.warning(self, "خطأ", "لم يتم العثور على هذا الفوج.")
             return
         
-        # نطلب من المستخدم القيم الجديدة
         nom, prix, cap = row
         new_nom, ok1 = QInputDialog.getText(self, "تعديل الاسم", "الاسم الجديد:", text=nom)
         if not ok1:
@@ -155,7 +172,7 @@ class GroupsPage(QWidget):
             conn = get_conn()
             c = conn.cursor()
             c.execute("""
-                UPDATE groupes SET nom=?, prix_seance=?, capacite_max=? WHERE id=?
+                UPDATE groupes SET nom=%s, prix_seance=%s, capacite_max=%s WHERE id=%s
             """, (new_nom, float(new_prix), int(new_cap), group_id))
             conn.commit()
             conn.close()
@@ -177,10 +194,8 @@ class GroupsPage(QWidget):
         conn = get_conn()
         c = conn.cursor()
         try:
-            # حذف العلاقات أولاً
-            c.execute("DELETE FROM etudiants_groupes WHERE groupe_id=?", (group_id,))
-            # ثم تعطيل الفوج
-            c.execute("UPDATE groupes SET actif=0 WHERE id=?", (group_id,))
+            c.execute("DELETE FROM etudiants_groupes WHERE groupe_id=%s", (group_id,))
+            c.execute("UPDATE groupes SET actif=0 WHERE id=%s", (group_id,))
             conn.commit()
             conn.close()
             QMessageBox.information(self, "تم", "تم حذف الفوج بنجاح.")

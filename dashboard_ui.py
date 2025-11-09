@@ -134,7 +134,7 @@ class DashboardPage(QWidget):
                 FROM groupes g 
                 LEFT JOIN etudiants_groupes eg ON g.id = eg.groupe_id 
                 WHERE g.actif=1 
-                GROUP BY g.id 
+                GROUP BY g.id, g.nom, g.prix_seance
                 ORDER BY COUNT(eg.etudiant_id) DESC 
                 LIMIT 5
             """)
@@ -147,6 +147,10 @@ class DashboardPage(QWidget):
                 self.active_groups_table.setItem(row, 0, QTableWidgetItem(group[0] or ""))
                 self.active_groups_table.setItem(row, 1, QTableWidgetItem(str(group[1])))
                 self.active_groups_table.setItem(row, 2, QTableWidgetItem(f"{group[2]:,.2f} DA" if group[2] else "0.00 DA"))
+
+            self.active_groups_table.resizeColumnsToContents()
+            self.recent_students_table.resizeColumnsToContents()
+            
             
         except Exception as e:
             print(f"Error loading dashboard stats: {e}")
